@@ -1,0 +1,38 @@
+name: SG-OKX-Bridge CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sg-okx-bridge-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (ignore lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Syntax check
+        run: |
+          set -euo pipefail
+          for f in *.mjs; do
+            node --check "$f"
+          done
+
+      - name: Run unit & security tests
+        run: npm test
