@@ -34,7 +34,7 @@ const writePolicy = (p) => writeFile(policyPath,JSON.stringify(p,null,2),{mode:0
 // Demo uses fixed sandbox limits; it never touches real funds.
 const DEMO_POLICY = { liveEnabled:true, stopped:false, maxCapitalUsdt:1e6, maxOrderUsdt:1e5, maxRiskPerTradeUsdt:1e5, maxLeverage:20, maxDailyLossUsdt:1e6, maxDailyTrades:1000, maxOpenPositions:50, allowedMarkets:['ETH-USDT','ETH-USDT-SWAP','BTC-USDT','BTC-USDT-SWAP'] };
 const state = async () => { try { return await json(statePath); } catch { return { orders: {}, daily: {} }; } };
-const save = async (s) => { const temp = statePath + '.tmp'; await writeFile(temp, JSON.stringify(s, null, 2), { mode: 0o600 }); const { rename } = await import('node:fs/promises'); await rename(temp, statePath); };
+const save = async (s) => { const temp = `${statePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`; await writeFile(temp, JSON.stringify(s, null, 2), { mode: 0o600 }); const { rename } = await import('node:fs/promises'); await rename(temp, statePath); };
 const output = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const fail = (message) => ({ content: [{ type: 'text', text: JSON.stringify({ error: message }) }], isError: true });
 const safeErrors = new Set(['Offline mode: exchange access disabled', 'Account access requires a local interactive terminal']);
@@ -284,24 +284,36 @@ function getServer() {
 }
 
 const http=createServer(async(req,res)=>{
-  const host=req.headers.host || '';
-  if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host) || req.headers.origin !== undefined) {
-    res.writeHead(403,{'cache-control':'no-store'}).end(); return;
+  try {
+    const host=req.headers.host || '';
+    if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host) || req.headers.origin !== undefined) {
+      res.writeHead(403,{'cache-control':'no-store'}).end(); return;
+    }
+    const u=new URL(req.url,'http://localhost');
+    if(['/authorize','/token','/register','/mcp','/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'].includes(u.pathname)) console.log(JSON.stringify({event:'request',method:req.method,path:u.pathname,at:new Date().toISOString()}));
+    if(req.url==='/health') {
+      try {
+        const p=await policy();
+        res.writeHead(200,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({ok:true,liveEnabled:Boolean(p?.liveEnabled)}));
+      } catch {
+        res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify({ok:false,error:'policy unavailable'}));
+      }
+      return;
+    }
+    if(req.url!=='/mcp') { res.writeHead(404).end(); return; }
+    const supplied=(req.headers.authorization||'').replace(/^Bearer /,'');
+    if(!secureEq(supplied,token)) { res.writeHead(401,{'www-authenticate': 'Bearer','content-type':'application/json'}).end(JSON.stringify({error:'unauthorized'})); return; }
+    if(req.method!=='POST') { res.writeHead(405).end(); return; }
+    const length = req.headers['content-length'];
+    if (req.headers['transfer-encoding'] || typeof length !== 'string' || !/^\d+$/.test(length)) { res.writeHead(411).end(); return; }
+    const declared = Number(length);
+    if (!Number.isSafeInteger(declared) || declared > 65536) { res.writeHead(413).end(); return; }
+    const mcp=getServer(); const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined});
+    try { await mcp.connect(transport); await transport.handleRequest(req,res); }
+    catch { if(!res.headersSent) res.writeHead(500).end(); }
+    res.on('close',()=>{transport.close();mcp.close();});
+  } catch {
+    if(!res.headersSent) res.writeHead(500,{'cache-control':'no-store'}).end();
   }
-  const u=new URL(req.url,'http://localhost');
-  if(['/authorize','/token','/register','/mcp','/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp'].includes(u.pathname)) console.log(JSON.stringify({event:'request',method:req.method,path:u.pathname,at:new Date().toISOString()}));
-  if(req.url==='/health') { res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({ok:true,liveEnabled:(await policy()).liveEnabled})); return; }
-  if(req.url!=='/mcp') { res.writeHead(404).end(); return; }
-  const supplied=(req.headers.authorization||'').replace(/^Bearer /,'');
-  if(!secureEq(supplied,token)) { res.writeHead(401,{'www-authenticate': 'Bearer','content-type':'application/json'}).end(JSON.stringify({error:'unauthorized'})); return; }
-  if(req.method!=='POST') { res.writeHead(405).end(); return; }
-  const length = req.headers['content-length'];
-  if (req.headers['transfer-encoding'] || typeof length !== 'string' || !/^\d+$/.test(length)) { res.writeHead(411).end(); return; }
-  const declared = Number(length);
-  if (!Number.isSafeInteger(declared) || declared > 65536) { res.writeHead(413).end(); return; }
-  const mcp=getServer(); const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined});
-  try { await mcp.connect(transport); await transport.handleRequest(req,res); }
-  catch { if(!res.headersSent) res.writeHead(500).end(); }
-  res.on('close',()=>{transport.close();mcp.close();});
 });
 http.listen(port,'127.0.0.1',()=>console.log(`SG-OKX-Bridge listening on 127.0.0.1:${port}`));

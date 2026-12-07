@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer as createTcpServer } from 'node:net';
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, copyFile, symlink, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, copyFile, symlink, writeFile, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,5 +68,15 @@ test('malformed private configuration is not echoed in errors',async()=>{
  try {
   const r=await req('/mcp',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json','accept':'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:11,method:'tools/call',params:{name:'status',arguments:{}}})});
   const body=await r.text();assert.match(body,/isError/);assert.doesNotMatch(body,/PRIVATE-CA/);
+ } finally {await writeFile(file,JSON.stringify({liveEnabled:false,stopped:true}));}
+});
+test('health returns 503 cleanly when policy.json is missing instead of crashing',async()=>{
+ const file=join(tmp,'policy.json');await unlink(file);
+ try {
+  const r=await req('/health');
+  assert.equal(r.status,503);
+  const body=await r.json();
+  assert.equal(body.ok,false);
+  assert.equal(body.error,'policy unavailable');
  } finally {await writeFile(file,JSON.stringify({liveEnabled:false,stopped:true}));}
 });
